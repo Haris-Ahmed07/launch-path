@@ -46,7 +46,11 @@ export default function HomePage() {
         </>
       )}
       <Header />
-      <div className="relative mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 lg:py-4">
+      <div
+        className={`relative mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 lg:py-4 ${
+          result ? "lg:h-[calc(100dvh-108px)] lg:flex-none" : ""
+        }`}
+      >
         {!result ? (
           <div className="grid gap-6 lg:h-[calc(100dvh-108px-2rem)] lg:grid-cols-[1fr_1.05fr] lg:grid-rows-1 lg:items-stretch lg:gap-8">
             <section
