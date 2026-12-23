@@ -1,10 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { GoogleGenerativeAI } from "@google/generative-ai";
-import pdfParse from "pdf-parse";
+import { extractText, getDocumentProxy } from "unpdf";
 
 // "latest" alias tracks Google's current Flash-Lite model, so a model retirement
 // does not break the app again. Override with GEMINI_MODEL if needed.
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-flash-lite-latest";
+// Used once when the main model answers 503 (Google "high demand" spikes).
+const GEMINI_FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL || "gemini-3.5-flash-lite";
+
+const isOverloadedError = (error: unknown): boolean =>
+  error instanceof Error && /\b503\b|high demand|overloaded/i.test(error.message);
 
 export async function POST(req: NextRequest) {
   try {
@@ -113,8 +118,11 @@ jobTitle = body.jobTitle;
     let pdfText: string;
     try {
       const buffer = await resumeFile.arrayBuffer();
-      const pdfData = await pdfParse(Buffer.from(buffer));
-      pdfText = pdfData.text;
+      // unpdf wraps a current pdf.js build; pdf-parse's old pdf.js failed at random
+      // inside the Next server ("bad XRef entry") on the same file.
+      const pdf = await getDocumentProxy(new Uint8Array(buffer));
+      const { text } = await extractText(pdf, { mergePages: true });
+      pdfText = text;
 
       if (!pdfText || pdfText.trim().length < 10) {
         return NextResponse.json(
@@ -250,7 +258,12 @@ Example structure:
     // Generate content with Gemini
     let result;
     try {
-      result = await model.generateContent(prompt);
+      try {
+        result = await model.generateContent(prompt);
+      } catch (error) {
+        if (!isOverloadedError(error)) throw error;
+        result = await genAI.getGenerativeModel({ model: GEMINI_FALLBACK_MODEL }).generateContent(prompt);
+      }
       const responseText = result.response.text();
       
       // Extract JSON from response
