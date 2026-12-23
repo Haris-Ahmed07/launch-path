@@ -13,13 +13,22 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Upload, Loader2, UploadCloud } from "lucide-react";
+import { cn } from "@/lib/utils";
+import type { ResultData } from "./ResultsDisplay";
+import {
+  AlertCircle,
+  Check,
+  FileText,
+  Loader2,
+  RotateCcw,
+  X,
+} from "lucide-react";
 
 // Define file validation schema
 const fileSchema = z.custom<FileList>()
   .refine(
     (files) => files && files.length === 1,
-    "Please upload exactly one file"
+    "Please upload your resume as a PDF"
   )
   .refine(
     (files) => files[0]?.type === "application/pdf",
@@ -40,7 +49,102 @@ const formSchema = z.object({
 type FormData = z.infer<typeof formSchema>;
 
 interface UploadFormProps {
-  onSuccess: (data: any) => void;
+  onSuccess: (data: ResultData) => void;
+}
+
+const LOADING_STEPS = ["Reading your resume", "Matching it to the job", "Writing your results"] as const;
+const STEP_INTERVAL_MS = 5000;
+const REQUIRED_MARK = (
+  <>
+    <span aria-hidden="true" className="ml-0.5 text-red-600 dark:text-red-400">*</span>
+    <span className="sr-only"> (required)</span>
+  </>
+);
+
+const fieldClass = (hasError: boolean) =>
+  cn(
+    "h-10 w-full rounded-lg border-input bg-muted/40 text-sm shadow-[inset_0_1px_2px_hsl(var(--foreground)/0.05)] transition-colors duration-200 focus-visible:border-brand",
+    hasError && "border-red-600 dark:border-red-400"
+  );
+
+function StepIndicator({ steps }: { steps: { label: string; done: boolean }[] }) {
+  const completed = steps.filter((step) => step.done).length;
+  return (
+    <div className="w-full sm:w-48">
+      <div
+        role="progressbar"
+        aria-label="Form progress"
+        aria-valuemin={0}
+        aria-valuemax={steps.length}
+        aria-valuenow={completed}
+        aria-valuetext={`${completed} of ${steps.length} steps complete`}
+        className="flex gap-1"
+      >
+        {steps.map((step) => (
+          <span
+            key={step.label}
+            className={cn(
+              "h-1.5 flex-1 rounded-full transition-colors duration-200",
+              step.done ? "bg-brand" : "bg-input"
+            )}
+          />
+        ))}
+      </div>
+      <p className="mt-1.5 text-xs text-muted-foreground">
+        {completed === steps.length ? "Ready to generate" : `Step ${completed + 1} of ${steps.length}: ${steps[completed].label}`}
+      </p>
+    </div>
+  );
+}
+
+function LoadingPanel() {
+  const [activeStep, setActiveStep] = useState(0);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setActiveStep((step) => Math.min(step + 1, LOADING_STEPS.length - 1));
+    }, STEP_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, []);
+
+  return (
+    <div role="status" aria-live="polite" className="rounded-lg border border-border bg-muted/50 p-4">
+      <p className="mb-3 text-sm font-medium">Working on your results. This takes about 5 to 20 seconds.</p>
+      <ol className="space-y-2">
+        {LOADING_STEPS.map((label, index) => {
+          const isDone = index < activeStep;
+          const isActive = index === activeStep;
+          return (
+            <li
+              key={label}
+              aria-current={isActive ? "step" : undefined}
+              className={cn(
+                "flex items-center gap-3 text-sm transition-colors duration-200",
+                isActive ? "font-medium text-foreground" : "text-muted-foreground"
+              )}
+            >
+              <span
+                className={cn(
+                  "flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full border",
+                  isDone && "border-brand bg-brand text-brand-foreground",
+                  isActive && "border-brand text-brand-text"
+                )}
+              >
+                {isDone ? (
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : isActive ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <span className="text-xs">{index + 1}</span>
+                )}
+              </span>
+              {label}
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
 }
 
 export default function UploadForm({ onSuccess }: UploadFormProps) {
@@ -197,162 +301,279 @@ export default function UploadForm({ onSuccess }: UploadFormProps) {
     }
   };
 
+  const handleRemoveFile = () => {
+    if (!fileInputRef.current) return;
+    fileInputRef.current.value = '';
+    // Notify react-hook-form that the file list is now empty
+    fileInputRef.current.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+
+  const handleZoneKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      handleClick();
+    }
+  };
+
+  const selectedFile = resume?.length > 0 ? resume[0] : null;
+  const descriptionLength = jobDescription?.length ?? 0;
+  const progressSteps = [
+    { label: "Job", done: Boolean(jobTitle) && descriptionLength >= 20 && !errors.jobDescription },
+    { label: "Resume", done: Boolean(selectedFile) && !errors.resume },
+    { label: "Generate", done: isFormValid },
+  ];
+  const isSubmitDisabled = !isFormValid || loading;
+
+  const handleFormShortcut = (e: React.KeyboardEvent<HTMLFormElement>) => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !isSubmitDisabled) {
+      e.preventDefault();
+      void handleSubmit(onSubmit)();
+    }
+  };
+
   return (
-    <Card className="w-full max-w-2xl mx-auto text-sm border-2 border-gray-300 dark:border-gray-600 focus-within:ring-2 focus-within:ring-blue-500/50 focus-within:border-blue-500 transition-all shadow-lg hover:shadow-xl">
-      <CardHeader className="pb-1 px-4 pt-3">
-        <CardTitle className="flex items-center gap-2 text-base font-semibold">
-          <Upload className="h-4 w-4" />
-          Upload Your Details
-        </CardTitle>
-        <CardDescription className="text-xs text-muted-foreground">
-          Upload your resume and job details
-        </CardDescription>
+    <Card className="w-full text-sm shadow-none lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:flex lg:flex-col">
+      <CardHeader className="flex flex-col gap-2 px-6 pb-3 pt-5 sm:flex-row sm:items-center sm:justify-between sm:space-y-0">
+        <CardTitle className="text-lg font-semibold tracking-[-0.02em]">Upload your details</CardTitle>
+        <StepIndicator steps={progressSteps} />
       </CardHeader>
-      <CardContent className="px-4 py-3">
-        <form onSubmit={handleSubmit(onSubmit)} className="space-y-3">
-          <div className="space-y-1">
-            <Label htmlFor="jobTitle" className="text-xs font-medium">Job Title</Label>
-            <Input
-              id="jobTitle"
-              type="text"
-              placeholder="e.g., Senior Software Engineer"
-              {...register("jobTitle")}
-              className={`w-full ${errors.jobTitle ? 'border-red-500' : 'border-gray-300 dark:border-gray-600'} text-sm border rounded-md px-3 py-2 focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500 outline-none transition-all`}
-            />
-            {errors.jobTitle && (
-              <p className="text-xs text-red-500 mt-0.5">{errors.jobTitle.message}</p>
-            )}
-          </div>
-
-          <div className="space-y-1">
-            <Label htmlFor="jobDescription" className="text-xs font-medium">Job Description</Label>
-            <Textarea
-              id="jobDescription"
-              placeholder="Paste job description..."
-              rows={3}
-              {...register("jobDescription")}
-              className={`${errors.jobDescription ? "border-red-500" : "border-gray-300 dark:border-gray-600"} min-h-[80px] text-sm border rounded-md p-3 focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500 outline-none transition-all`}
-            />
-            {errors.jobDescription && (
-              <p className="text-xs text-red-500 mt-0.5">{errors.jobDescription.message}</p>
-            )}
-          </div>
-
-          <div className="space-y-1">
-            <div className="flex items-center space-x-2">
-              <input
-                type="checkbox"
-                id="showAdditionalInfo"
-                checked={showAdditionalInfo}
-                onChange={(e) => setShowAdditionalInfo(e.target.checked)}
-                className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-              />
-              <Label htmlFor="showAdditionalInfo" className="text-xs font-medium cursor-pointer">
-                Add additional information (optional)
+      <CardContent className="px-6 pb-6 pt-0 lg:flex lg:flex-1 lg:flex-col">
+        <form
+          onSubmit={handleSubmit(onSubmit)}
+          onKeyDown={handleFormShortcut}
+          noValidate
+          aria-busy={loading}
+          className="lg:flex lg:flex-1 lg:flex-col"
+        >
+          <fieldset disabled={loading} className="min-w-0 space-y-4 lg:flex lg:flex-1 lg:flex-col">
+            <div className="space-y-1.5">
+              <Label htmlFor="jobTitle" className="text-[13px] font-medium">
+                Job title{REQUIRED_MARK}
               </Label>
-            </div>
-            {showAdditionalInfo && (
-              <div className="mt-2 space-y-1">
-                <Textarea
-                  id="additionalInformation"
-                  placeholder="Any additional details, preferences, or specific requirements..."
-                  rows={3}
-                  {...register("additionalInformation")}
-                  className="border-gray-300 dark:border-gray-600 min-h-[80px] text-sm border rounded-md p-3 focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500 outline-none transition-all w-full"
-                />
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  Add any other relevant information that might help in the analysis.
-                </p>
-              </div>
-            )}
-          </div>
-
-          <div className="space-y-1">
-            <Label htmlFor="resume" className="text-xs font-medium">Resume</Label>
-            <div
-              className="flex flex-col items-center justify-center border-2 border-dashed border-gray-300 dark:border-gray-600 rounded-md p-3 cursor-pointer"
-              onDragOver={handleDragOver}
-              onDragEnter={handleDragEnter}
-              onDragLeave={handleDragLeave}
-              onDrop={handleDrop}
-              onClick={handleClick}
-            >
-              <input
-                id="resume"
-                type="file"
-                accept="application/pdf"
-                className="hidden"
-                {...register("resume", {
-                  onChange: () => trigger("resume")
-                })}
-                ref={(e) => {
-                  if (e) {
-                    fileInputRef.current = e;
-                    const { ref } = register('resume');
-                    ref(e);
-                  }
-                }}
+              <Input
+                id="jobTitle"
+                type="text"
+                placeholder="e.g., Senior Software Engineer"
+                aria-invalid={Boolean(errors.jobTitle)}
+                aria-describedby={errors.jobTitle ? "jobTitle-error" : undefined}
+                {...register("jobTitle")}
+                className={fieldClass(Boolean(errors.jobTitle))}
               />
-              <div className="flex flex-col items-center justify-center py-1">
-                {isDragging ? (
-                  <UploadCloud className="w-5 h-5 mb-1 text-primary" />
-                ) : (
-                  <Upload className="w-4 h-4 mb-1 text-muted-foreground" />
+              {errors.jobTitle && (
+                <p id="jobTitle-error" className="flex items-center gap-1 text-xs text-red-700 dark:text-red-400">
+                  <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                  {errors.jobTitle.message}
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-1.5 lg:flex lg:min-h-[140px] lg:flex-1 lg:flex-col">
+              <Label htmlFor="jobDescription" className="text-[13px] font-medium">
+                Job description{REQUIRED_MARK}
+              </Label>
+              <Textarea
+                id="jobDescription"
+                placeholder="Paste the full job description here..."
+                rows={4}
+                aria-invalid={Boolean(errors.jobDescription)}
+                aria-describedby={errors.jobDescription ? "jobDescription-error" : "jobDescription-help"}
+                {...register("jobDescription")}
+                className={cn(fieldClass(Boolean(errors.jobDescription)), "h-auto min-h-[88px] resize-y lg:flex-1")}
+              />
+              {errors.jobDescription ? (
+                <p id="jobDescription-error" className="flex items-center gap-1 text-xs text-red-700 dark:text-red-400">
+                  <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                  {errors.jobDescription.message}
+                </p>
+              ) : (
+                <p id="jobDescription-help" className="text-xs text-muted-foreground">
+                  Minimum 20 characters ({descriptionLength} so far).
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="resume" className="text-[13px] font-medium">
+                Resume{REQUIRED_MARK}
+              </Label>
+              <div
+                role="button"
+                tabIndex={loading ? -1 : 0}
+                aria-label="Upload resume PDF. Click or drag and drop."
+                aria-describedby={errors.resume ? "resume-error" : "resume-help"}
+                className={cn(
+                  "flex cursor-pointer flex-col items-center justify-center rounded-lg border bg-muted/40 h-24 px-4 py-3 text-center transition-colors duration-200",
+                  isDragging
+                    ? "border-brand bg-muted"
+                    : "border-border hover:border-brand hover:bg-muted/70",
+                  errors.resume && "border-red-600 dark:border-red-400",
+                  loading && "pointer-events-none opacity-60",
+                  selectedFile && "hidden"
                 )}
-                <p className="text-xs text-center text-muted-foreground leading-tight">
+                onDragOver={handleDragOver}
+                onDragEnter={handleDragEnter}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
+                onClick={handleClick}
+                onKeyDown={handleZoneKeyDown}
+              >
+                <input
+                  id="resume"
+                  type="file"
+                  accept="application/pdf"
+                  className="hidden"
+                  tabIndex={-1}
+                  {...register("resume", {
+                    onChange: () => trigger("resume")
+                  })}
+                  ref={(e) => {
+                    if (e) {
+                      fileInputRef.current = e;
+                      const { ref } = register('resume');
+                      ref(e);
+                    }
+                  }}
+                />
+                <FileText
+                  className={cn("mb-1 h-6 w-6", isDragging ? "text-brand-text" : "text-muted-foreground")}
+                  aria-hidden="true"
+                />
+                <p className="text-sm">
                   {isDragging ? (
-                    <span className="font-medium text-primary">Drop your resume here</span>
+                    <span className="font-medium text-brand-text">Drop your resume here</span>
                   ) : (
                     <>
-                      <span className="font-medium text-primary">Click to upload</span> or drag and drop
+                      <span className="font-medium text-brand-text">Click to upload</span>{" "}
+                      <span className="text-muted-foreground">or drag and drop</span>
                     </>
                   )}
                 </p>
-                <p className="text-[10px] text-muted-foreground mt-0.5">
-                  PDF (max. 5MB)
+                <p id="resume-help" className="mt-1 text-xs text-muted-foreground">
+                  PDF only, up to 5MB
                 </p>
               </div>
+
+              {selectedFile && (
+                <div className="flex h-24 items-center gap-3 rounded-lg border border-border bg-muted/50 px-4">
+                  <span className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg bg-background text-muted-foreground border border-border">
+                    <FileText className="h-5 w-5" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium">{selectedFile.name}</p>
+                    <p className="text-xs text-muted-foreground">{(selectedFile.size / 1024).toFixed(1)} KB</p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    onClick={handleRemoveFile}
+                    aria-label={`Remove ${selectedFile.name}`}
+                    className="h-11 w-11 flex-shrink-0 cursor-pointer"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </Button>
+                </div>
+              )}
+              {errors.resume && (
+                <p id="resume-error" className="flex items-center gap-1 text-xs text-red-700 dark:text-red-400">
+                  <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                  {errors.resume.message}
+                </p>
+              )}
             </div>
-            {resume?.length > 0 && (
-              <div className="flex items-center justify-between text-sm mt-1">
-                <div className="flex items-center text-green-600">
-                  <svg className="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-                  </svg>
-                  {resume[0].name} ({(resume[0].size / 1024).toFixed(1)} KB)
+
+            <div className="space-y-1.5">
+              <div className="flex min-h-11 items-center gap-2">
+                <input
+                  type="checkbox"
+                  id="showAdditionalInfo"
+                  checked={showAdditionalInfo}
+                  onChange={(e) => setShowAdditionalInfo(e.target.checked)}
+                  className="h-5 w-5 cursor-pointer rounded border-input accent-[hsl(var(--brand))]"
+                />
+                <Label htmlFor="showAdditionalInfo" className="cursor-pointer text-[13px] font-medium">
+                  Add additional information (optional)
+                </Label>
+              </div>
+              {showAdditionalInfo && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="additionalInformation" className="sr-only">
+                    Additional information
+                  </Label>
+                  <Textarea
+                    id="additionalInformation"
+                    placeholder="Any extra details, preferences or requirements..."
+                    rows={3}
+                    aria-describedby="additionalInformation-help"
+                    {...register("additionalInformation")}
+                    className="min-h-[88px] w-full resize-y bg-background text-sm"
+                  />
+                  <p id="additionalInformation-help" className="text-xs text-muted-foreground">
+                    Anything else that could help the analysis.
+                  </p>
+                </div>
+              )}
+            </div>
+          </fieldset>
+
+          <div className="mt-4 space-y-3 lg:mt-auto lg:pt-4">
+            {loading && <LoadingPanel />}
+
+            {error && !loading && (
+              <div
+                role="alert"
+                className="rounded-lg border border-red-300 bg-red-50 p-4 dark:border-red-500/40 dark:bg-red-500/10"
+              >
+                <div className="flex items-start gap-3">
+                  <AlertCircle className="mt-0.5 h-5 w-5 flex-shrink-0 text-red-700 dark:text-red-400" aria-hidden="true" />
+                  <div className="min-w-0 flex-1">
+                    <p className="font-medium text-red-900 dark:text-red-200">We could not create your results</p>
+                    <p className="mt-1 break-words text-sm text-red-800 dark:text-red-300">{error}</p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void handleSubmit(onSubmit)()}
+                      className="mt-3 cursor-pointer gap-2"
+                    >
+                      <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                      Try again
+                    </Button>
+                  </div>
                 </div>
               </div>
             )}
-            {errors.resume && (
-              <p className="text-sm text-red-500 mt-1">
-                {errors.resume.message}
-              </p>
-            )}
+
+            <Button
+              type="submit"
+              size="default"
+              disabled={isSubmitDisabled}
+              className={cn(
+                "h-11 w-full gap-2 text-sm font-medium transition-colors duration-200",
+                isSubmitDisabled && !loading
+                  ? "cursor-not-allowed border border-border bg-muted text-foreground disabled:opacity-100"
+                  : "cursor-pointer bg-brand text-brand-foreground hover:bg-brand/90 disabled:opacity-80"
+              )}
+            >
+              {loading ? (
+                <>
+                  <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+                  Generating...
+                </>
+              ) : (
+                <>
+                  {isFormValid ? "Generate Career Assistance" : "Complete the form to generate"}
+                  {isFormValid && (
+                    <kbd className="ml-2 hidden rounded border border-white/30 px-1.5 py-0.5 font-sans text-[11px] font-medium text-white/90 sm:inline">
+                      Ctrl + Enter
+                    </kbd>
+                  )}
+                </>
+              )}
+            </Button>
           </div>
-
-          {error && (
-            <div className="p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-md">
-              <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
-            </div>
-          )}
-
-          <Button 
-            type="submit" 
-            className="w-full mt-1 text-sm h-9 font-medium"
-            disabled={!isFormValid || loading}
-            size="sm"
-          >
-            {loading ? (
-              <>
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                {isUploading ? 'Uploading...' : 'Processing...'}
-              </>
-            ) : (
-              'Generate Career Assistance'
-            )}
-          </Button>
         </form>
-        
+
         <ApiKeyModal 
           isOpen={showApiKeyModal} 
           onClose={() => {

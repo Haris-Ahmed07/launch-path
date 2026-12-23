@@ -1,26 +1,24 @@
 'use client';
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { 
   FileText, 
   BookOpen, 
-  GraduationCap, 
-  Youtube, 
   Download,
   ArrowLeft,
   Copy,
   Check,
-  ExternalLink,
   Briefcase,
-  ChevronDown,
-  ChevronUp,
+  Loader2,
   Code2,
   LayoutGrid,
   MessageSquare,
+  Target,
   Users
 } from "lucide-react";
-import { ReactNode, useState } from "react";
+import { ReactNode, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
@@ -50,7 +48,7 @@ interface ResumeAnalysis {
   feedback: string;
 }
 
-interface ResultData {
+export interface ResultData {
   cover_letter: string;
   learning_roadmap: string;
   study_notes: string;
@@ -65,13 +63,132 @@ interface ResultsDisplayProps {
   onBack?: () => void;
 }
 
-export default function ResultsDisplay({ data, onBack }: ResultsDisplayProps) {
-  const [copied, setCopied] = useState(false);
+type TabId = "cover" | "roadmap" | "analysis" | "interview";
 
-  const handleCopy = (text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+const FEEDBACK_MS = 2000;
+const SCORE_STRONG = 75;
+const SCORE_MODERATE = 50;
+const READING_WIDTH = "max-w-[70ch]";
+
+interface CopyDownloadProps {
+  copied?: boolean;
+  downloaded: boolean;
+  busy?: boolean;
+  onCopy?: () => void;
+  onDownload: () => void;
+  downloadLabel: string;
+}
+
+function ActionButtons({ copied, downloaded, busy, onCopy, onDownload, downloadLabel }: CopyDownloadProps) {
+  return (
+    <div className="flex flex-shrink-0 gap-2" data-pdf-ignore>
+      {onCopy && (
+        <Button variant="outline" size="sm" onClick={onCopy} className="h-11 cursor-pointer gap-2">
+          {copied ? <Check className="h-4 w-4 text-green-700 dark:text-green-400" aria-hidden="true" /> : <Copy className="h-4 w-4" aria-hidden="true" />}
+          {copied ? "Copied" : "Copy"}
+        </Button>
+      )}
+      <Button variant="outline" size="sm" onClick={onDownload} disabled={busy} className="h-11 cursor-pointer gap-2" aria-label={downloadLabel}>
+        {busy ? (
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+        ) : downloaded ? (
+          <Check className="h-4 w-4 text-green-700 dark:text-green-400" aria-hidden="true" />
+        ) : (
+          <Download className="h-4 w-4" aria-hidden="true" />
+        )}
+        {busy ? "Preparing" : downloaded ? "Downloaded" : "Download"}
+      </Button>
+    </div>
+  );
+}
+
+function ScoreGauge({ score }: { score: number }) {
+  const value = Math.max(0, Math.min(100, Math.round(Number(score) || 0)));
+  const radius = 44;
+  const circumference = 2 * Math.PI * radius;
+  const label = value >= SCORE_STRONG ? "Strong match" : value >= SCORE_MODERATE ? "Moderate match" : "Needs work";
+  const tone = { label, text: "text-brand-text", stroke: "stroke-[hsl(var(--brand))]" };
+
+  return (
+    <div className="flex flex-col items-center gap-1" role="img" aria-label={`Match score ${value} percent. ${tone.label}.`}>
+      <div className="relative h-28 w-28">
+        <svg viewBox="0 0 100 100" className="h-full w-full -rotate-90" aria-hidden="true">
+          <circle cx="50" cy="50" r={radius} fill="none" strokeWidth="8" className="stroke-muted" />
+          <circle
+            cx="50"
+            cy="50"
+            r={radius}
+            fill="none"
+            strokeWidth="8"
+            strokeLinecap="round"
+            strokeDasharray={circumference}
+            strokeDashoffset={circumference * (1 - value / 100)}
+            className={cn("transition-all duration-200", tone.stroke)}
+          />
+        </svg>
+        <div className="absolute inset-0 flex flex-col items-center justify-center">
+          <span className={cn("text-3xl font-bold leading-none", tone.text)}>{value}%</span>
+          <span className="mt-1 text-xs text-muted-foreground">Match</span>
+        </div>
+      </div>
+      <span className="text-sm font-medium">{tone.label}</span>
+    </div>
+  );
+}
+
+export default function ResultsDisplay({ data, onBack }: ResultsDisplayProps) {
+  const [activeTab, setActiveTab] = useState<TabId>("cover");
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [downloadedKey, setDownloadedKey] = useState<string | null>(null);
+  const [pdfBusyKey, setPdfBusyKey] = useState<string | null>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+
+  // Move the reader to the top of the new page and announce it
+  useEffect(() => {
+    window.scrollTo({ top: 0 });
+    headingRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  const tabs = [
+    { id: "cover" as const, label: "Cover Letter" },
+    { id: "roadmap" as const, label: "Learning Roadmap" },
+    ...(data.resume_analysis ? [{ id: "analysis" as const, label: "Resume Analysis" }] : []),
+    ...(data.interview_questions ? [{ id: "interview" as const, label: "Interview Prep" }] : []),
+  ];
+
+  const flash = (setter: (key: string | null) => void, key: string) => {
+    setter(key);
+    setTimeout(() => setter(null), FEEDBACK_MS);
+  };
+
+  const handleCopy = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      flash(setCopiedKey, key);
+    } catch (error) {
+      console.error('Error copying text:', error);
+    }
+  };
+
+  const downloadText = (key: string, content: string, filename: string) => {
+    handleDownload(content, filename);
+    flash(setDownloadedKey, key);
+  };
+
+  const downloadPdf = async (key: string, content: string, title: string) => {
+    setPdfBusyKey(key);
+    await handleDownloadPdf(content, title);
+    setPdfBusyKey(null);
+    flash(setDownloadedKey, key);
+  };
+
+  const handleTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const offset = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+    if (!offset) return;
+    e.preventDefault();
+    const next = tabs[(index + offset + tabs.length) % tabs.length];
+    setActiveTab(next.id);
+    document.getElementById(`tab-${next.id}`)?.focus();
   };
   const handleDownload = (content: string, filename: string, asPdf = false) => {
     if (asPdf) {
@@ -320,7 +437,7 @@ export default function ResultsDisplay({ data, onBack }: ResultsDisplayProps) {
   const formatText = (content: unknown, isCoverLetter = false) => {
     // Handle undefined, null, or non-string values
     if (content === null || content === undefined) {
-      return <p className="text-gray-500 italic">No content available</p>;
+      return <p className="italic text-muted-foreground">No content available</p>;
     }
     
     // If the content is not a string, try to convert it
@@ -329,7 +446,7 @@ export default function ResultsDisplay({ data, onBack }: ResultsDisplayProps) {
     // For cover letter, preserve newlines by replacing them with <br />
     if (isCoverLetter) {
       return (
-        <div className="whitespace-pre-line">
+        <div className={cn("whitespace-pre-line text-base leading-[1.6]", READING_WIDTH)}>
           {text}
         </div>
       );
@@ -338,7 +455,7 @@ export default function ResultsDisplay({ data, onBack }: ResultsDisplayProps) {
     const CodeBlock: MarkdownComponent = ({ inline, className, children, ...props }) => {
       if (inline) {
         return (
-          <code className="bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded text-sm font-mono" {...props}>
+          <code className="bg-muted px-1.5 py-0.5 rounded text-sm font-mono" {...props}>
             {children}
           </code>
         );
@@ -363,20 +480,20 @@ export default function ResultsDisplay({ data, onBack }: ResultsDisplayProps) {
     };
     
     return (
-      <div className="prose dark:prose-invert max-w-none">
+      <div className="text-base leading-[1.6]">
         <ReactMarkdown
           remarkPlugins={[remarkGfm]}
           components={{
-            h1: ({ node, ...props }) => <h1 className="text-3xl font-bold mt-6 mb-4" {...props} />,
-            h2: ({ node, ...props }) => <h2 className="text-2xl font-bold mt-5 mb-3" {...props} />,
-            h3: ({ node, ...props }) => <h3 className="text-xl font-semibold mt-4 mb-2" {...props} />,
-            p: ({ node, ...props }) => <p className="mb-4 leading-relaxed" {...props} />,
-            ul: ({ node, ...props }) => <ul className="list-disc pl-6 mb-4 space-y-1" {...props} />,
-            ol: ({ node, ...props }) => <ol className="list-decimal pl-6 mb-4 space-y-1" {...props} />,
-            li: ({ node, ...props }) => <li className="mb-1" {...props} />,
+            h1: ({ node, ...props }) => <h1 className="mb-4 mt-8 text-2xl font-bold first:mt-0" {...props} />,
+            h2: ({ node, ...props }) => <h2 className="mb-3 mt-8 text-xl font-bold first:mt-0" {...props} />,
+            h3: ({ node, ...props }) => <h3 className="mb-2 mt-6 text-lg font-semibold" {...props} />,
+            p: ({ node, ...props }) => <p className={cn("mb-4 leading-[1.6]", READING_WIDTH)} {...props} />,
+            ul: ({ node, ...props }) => <ul className={cn("mb-4 list-disc space-y-1 pl-6", READING_WIDTH)} {...props} />,
+            ol: ({ node, ...props }) => <ol className={cn("mb-4 list-decimal space-y-1 pl-6", READING_WIDTH)} {...props} />,
+            li: ({ node, ...props }) => <li className="leading-[1.6]" {...props} />,
             a: ({ node, ...props }) => (
               <a 
-                className="text-blue-600 hover:underline dark:text-blue-400" 
+                className="text-brand-text underline underline-offset-2 hover:text-brand-text" 
                 target="_blank" 
                 rel="noopener noreferrer"
                 {...props}
@@ -384,19 +501,19 @@ export default function ResultsDisplay({ data, onBack }: ResultsDisplayProps) {
             ),
             code: CodeBlock as any,
             table: ({ node, ...props }) => (
-              <div className="overflow-x-auto my-4">
+              <div className="my-4 overflow-x-auto rounded-lg border border-border">
                 <table className="min-w-full border-collapse" {...props} />
               </div>
             ),
-            thead: ({ node, ...props }) => <thead className="bg-gray-50 dark:bg-gray-800" {...props} />,
+            thead: ({ node, ...props }) => <thead className="bg-muted" {...props} />,
             th: ({ node, ...props }) => (
-              <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider border-b border-gray-200 dark:border-gray-700" {...props} />
+              <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground border-b border-border" {...props} />
             ),
             td: ({ node, ...props }) => (
-              <td className="px-6 py-4 whitespace-nowrap text-sm border-b border-gray-200 dark:border-gray-700" {...props} />
+              <td className="px-4 py-3 align-top text-sm border-b border-border" {...props} />
             ),
             blockquote: ({ node, ...props }) => (
-              <blockquote className="border-l-4 border-gray-300 dark:border-gray-600 pl-4 italic my-4 text-gray-600 dark:text-gray-300" {...props} />
+              <blockquote className="my-4 border-l-4 border-border pl-4 italic text-muted-foreground" {...props} />
             ),
           }}
         >
@@ -406,318 +523,198 @@ export default function ResultsDisplay({ data, onBack }: ResultsDisplayProps) {
     );
   };
 
+  const interviewSections = data.interview_questions
+    ? [
+        { key: "tech", title: "Technical Questions", items: data.interview_questions.technical_questions },
+        { key: "beh", title: "Behavioral Questions", items: data.interview_questions.behavioral_questions },
+        { key: "sys", title: "System Design Questions", items: data.interview_questions.system_design_questions },
+        { key: "job", title: "Job-Specific Questions", items: data.interview_questions.job_specific_questions },
+      ]
+    : [];
+
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <h2 className="text-3xl font-bold">Your Career Assistance Results</h2>
-        {onBack && (
-          <Button 
-            variant="outline" 
-            onClick={onBack} 
-            className="flex items-center gap-2"
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h2
+            ref={headingRef}
+            tabIndex={-1}
+            className="text-3xl font-bold tracking-tight focus-visible:outline-none focus-visible:ring-0"
           >
-            <ArrowLeft className="h-4 w-4" />
+            Your results are ready
+          </h2>
+          <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
+            {data.jobTitle && <span>For: {data.jobTitle}</span>}
+            {data.resume_analysis && (
+              <span className="inline-flex items-center rounded-md border border-border px-2 py-0.5 text-sm font-semibold text-foreground">
+                Match score {Math.max(0, Math.min(100, Math.round(Number(data.resume_analysis.score) || 0)))}%
+              </span>
+            )}
+          </p>
+        </div>
+        {onBack && (
+          <Button variant="outline" onClick={onBack} className="h-11 cursor-pointer gap-2 self-start">
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
             Back to Form
           </Button>
         )}
       </div>
 
-      {/* Cover Letter Section */}
-      <Card data-card-type="cover">
-        <CardHeader className="flex flex-row items-center justify-between">
-          <div className="flex items-center gap-2">
-            <FileText className="h-6 w-6" />
-            <CardTitle>Cover Letter</CardTitle>
-          </div>
-          <div className="flex gap-2">
-            <Button 
-              variant="outline" 
-              size="sm" 
-              onClick={() => handleCopy(data.cover_letter)}
-              className="gap-1"
-            >
-              {copied ? (
-                <>
-                  <Check className="h-4 w-4" />
-                  Copied!
-                </>
-              ) : (
-                <>
-                  <Copy className="h-4 w-4" />
-                  Copy
-                </>
-              )}
-            </Button>
-            <Button 
-              variant="outline" 
-              size="sm" 
-              onClick={() => handleDownload(data.cover_letter, 'cover-letter.txt')}
-              className="gap-1"
-            >
-              <Download className="h-4 w-4" />
-              Download
-            </Button>
-          </div>
-        </CardHeader>
-        <CardContent>
-          <div className="prose dark:prose-invert max-w-none">
-            {formatText(data.cover_letter, true)}
-          </div>
-        </CardContent>
-      </Card>
+      <div className="sticky top-14 z-40 -mx-4 border-b border-border bg-background px-4 sm:mx-0 sm:px-0">
+        <div role="tablist" aria-label="Result sections" className="flex gap-6 overflow-x-auto">
+          {tabs.map((tab, index) => {
+            const isActive = tab.id === activeTab;
+            return (
+              <button
+                key={tab.id}
+                id={`tab-${tab.id}`}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                aria-controls={`panel-${tab.id}`}
+                tabIndex={isActive ? 0 : -1}
+                onClick={() => setActiveTab(tab.id)}
+                onKeyDown={(e) => handleTabKeyDown(e, index)}
+                className={cn(
+                  "-mb-px inline-flex min-h-11 flex-shrink-0 cursor-pointer items-center whitespace-nowrap border-b-2 px-1 text-sm font-medium transition-colors duration-200",
+                  isActive
+                    ? "border-brand text-foreground"
+                    : "border-transparent text-muted-foreground hover:text-foreground"
+                )}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
-      {/* Learning Roadmap */}
-      <Card data-card-type="roadmap">
-        <CardHeader className="flex flex-row items-center justify-between">
-          <div>
-            <CardTitle className="flex items-center gap-2">
-              <BookOpen className="h-5 w-5" />
-              Learning Roadmap
-            </CardTitle>
-            <CardDescription>
-              Step-by-step learning path to enhance your skills
-            </CardDescription>
-          </div>
-          <Button 
-            variant="outline" 
-            size="sm" 
-            onClick={() => handleDownloadPdf(data.learning_roadmap, 'Learning Roadmap')}
-            className="gap-1 self-start"
-          >
-            <Download className="h-4 w-4" />
-            Download
-          </Button>
-        </CardHeader>
-        <CardContent>
-          <div className="prose dark:prose-invert max-w-none">
-            {formatText(data.learning_roadmap)}
-          </div>
-          
-        </CardContent>
-      </Card>
+      <span className="sr-only" role="status" aria-live="polite">
+        {copiedKey ? "Copied to clipboard" : downloadedKey ? "Download started" : ""}
+      </span>
 
-      
-
-      {/* Resume Analysis */}
-      {data.resume_analysis && (
-        <Card data-card-type="resume-analysis" className="border-l-4 border-blue-500">
-          <CardHeader className="flex flex-row items-center justify-between">
-            <div>
-              <CardTitle className="flex items-center gap-2">
-                <FileText className="h-5 w-5" />
-                Resume Analysis
-              </CardTitle>
-              <CardDescription>
-                How well your resume matches the job description
-              </CardDescription>
-            </div>
-            <div className="flex items-center gap-4">
-              <div className="text-center">
-                <div className="text-3xl font-bold text-blue-600">
-                  {data.resume_analysis.score}%
-                </div>
-                <div className="text-sm text-muted-foreground">Match Score</div>
+      <div role="tabpanel" id={`panel-${activeTab}`} aria-labelledby={`tab-${activeTab}`} tabIndex={0} className="rounded-lg">
+        {activeTab === "cover" && (
+          <Card data-card-type="cover" >
+            <CardHeader className="flex flex-col gap-4 p-6 sm:flex-row sm:items-start sm:justify-between">
+              <div>
+                <CardTitle className="flex items-center gap-2">
+                  <FileText className="h-5 w-5" aria-hidden="true" />
+                  Cover Letter
+                </CardTitle>
+                <CardDescription className="mt-1.5">A draft written for this role. Review it before you send it.</CardDescription>
               </div>
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-6">
-            <div>
-              <h3 className="font-medium mb-2">Missing Skills</h3>
-              {data.resume_analysis.missing_skills.length > 0 ? (
-                <ul className="list-disc pl-6 space-y-1">
-                  {data.resume_analysis.missing_skills.map((skill, i) => (
-                    <li key={i} className="text-foreground">{skill}</li>
+              <ActionButtons
+                copied={copiedKey === "cover"}
+                downloaded={downloadedKey === "cover"}
+                onCopy={() => handleCopy("cover", data.cover_letter)}
+                onDownload={() => downloadText("cover", data.cover_letter, "cover-letter.txt")}
+                downloadLabel="Download cover letter as text file"
+              />
+            </CardHeader>
+            <CardContent className="p-6 pt-0">{formatText(data.cover_letter, true)}</CardContent>
+          </Card>
+        )}
+
+        {activeTab === "roadmap" && (
+          <Card data-card-type="roadmap" >
+            <CardHeader className="flex flex-col gap-4 p-6 sm:flex-row sm:items-start sm:justify-between">
+              <div>
+                <CardTitle className="flex items-center gap-2">
+                  <BookOpen className="h-5 w-5" aria-hidden="true" />
+                  Learning Roadmap
+                </CardTitle>
+                <CardDescription className="mt-1.5">Step-by-step learning path to enhance your skills</CardDescription>
+              </div>
+              <ActionButtons
+                copied={copiedKey === "roadmap"}
+                downloaded={downloadedKey === "roadmap"}
+                busy={pdfBusyKey === "roadmap"}
+                onCopy={() => handleCopy("roadmap", data.learning_roadmap)}
+                onDownload={() => downloadPdf("roadmap", data.learning_roadmap, "Learning Roadmap")}
+                downloadLabel="Download learning roadmap as PDF"
+              />
+            </CardHeader>
+            <CardContent className="p-6 pt-0">{formatText(data.learning_roadmap)}</CardContent>
+          </Card>
+        )}
+
+        {activeTab === "analysis" && data.resume_analysis && (
+          <Card data-card-type="resume-analysis" >
+            <CardHeader className="flex flex-col gap-6 p-6 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <CardTitle className="flex items-center gap-2">
+                  <Target className="h-5 w-5" aria-hidden="true" />
+                  Resume Analysis
+                </CardTitle>
+                <CardDescription className="mt-1.5">How well your resume matches the job description</CardDescription>
+              </div>
+              <ScoreGauge score={data.resume_analysis.score} />
+            </CardHeader>
+            <CardContent className="space-y-8 p-6 pt-0">
+              <section aria-labelledby="missing-skills">
+                <h3 id="missing-skills" className="mb-3 text-lg font-semibold">Missing Skills</h3>
+                {data.resume_analysis.missing_skills.length > 0 ? (
+                  <ul className="flex flex-wrap gap-2">
+                    {data.resume_analysis.missing_skills.map((skill, i) => (
+                      <li key={i} className="rounded-md border border-amber-600/40 bg-amber-500/10 px-3 py-1 text-sm text-amber-900 dark:text-amber-300">
+                        {skill}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-muted-foreground">No major skills missing. Good job!</p>
+                )}
+              </section>
+
+              <section aria-labelledby="improvements">
+                <h3 id="improvements" className="mb-3 text-lg font-semibold">Areas for Improvement</h3>
+                <ul className={cn("space-y-3", READING_WIDTH)}>
+                  {data.resume_analysis.areas_for_improvement.map((item, i) => (
+                    <li key={i} className="flex items-start gap-3 leading-[1.6]">
+                      <Check className="mt-1 h-4 w-4 flex-shrink-0 text-brand-text" aria-hidden="true" />
+                      {item}
+                    </li>
                   ))}
                 </ul>
-              ) : (
-                <p className="text-muted-foreground">No major skills missing. Good job!</p>
-              )}
-            </div>
+              </section>
 
-            <div>
-              <h3 className="font-medium mb-2">Areas for Improvement</h3>
-              <ul className="list-disc pl-6 space-y-1">
-                {data.resume_analysis.areas_for_improvement.map((item, i) => (
-                  <li key={i} className="text-foreground">{item}</li>
-                ))}
-              </ul>
-            </div>
+              <section aria-labelledby="feedback" className="rounded-lg bg-muted/60 p-4">
+                <h3 id="feedback" className="mb-2 text-lg font-semibold">Feedback</h3>
+                <p className={cn("whitespace-pre-line leading-[1.6]", READING_WIDTH)}>{data.resume_analysis.feedback}</p>
+              </section>
+            </CardContent>
+          </Card>
+        )}
 
-            <div className="bg-muted/50 p-4 rounded-lg">
-              <h3 className="font-medium mb-2">Feedback</h3>
-              <p className="whitespace-pre-line">{data.resume_analysis.feedback}</p>
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Study Notes */}
-      {/* <Card data-card-type="notes">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <GraduationCap className="h-5 w-5" />
-            Study Notes
-          </CardTitle>
-          <CardDescription>
-            Key takeaways and notes to help you study effectively
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="prose dark:prose-invert max-w-none">
-            {formatText(data.study_notes)}
-          </div>
-        </CardContent>
-      </Card> */}
-
-      {/* Interview Questions */}
-      {data.interview_questions && (
-        <Card data-card-type="interview-questions" className="border-l-4 border-purple-500">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <MessageSquare className="h-5 w-5 text-purple-600" />
-              Interview Preparation
-            </CardTitle>
-            <CardDescription>
-              Practice these questions to prepare for your {data.jobTitle || 'next'} interview
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-8">
-            {/* Technical Questions */}
-            <div>
-              <h3 className="text-lg font-semibold mb-3 flex items-center gap-2">
-                <Code2 className="h-5 w-5 text-purple-500" />
-                Technical Questions
-              </h3>
-              <ul className="space-y-3 pl-2">
-                {data.interview_questions.technical_questions.map((question, i) => (
-                  <li key={`tech-${i}`} className="relative pl-4">
-                    <span className="absolute left-0 top-2 h-1.5 w-1.5 rounded-full bg-purple-500"></span>
-                    <p className="text-muted-foreground">{question}</p>
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            {/* Behavioral Questions */}
-            <div>
-              <h3 className="text-lg font-semibold mb-3 flex items-center gap-2">
-                <Users className="h-5 w-5 text-blue-500" />
-                Behavioral Questions
-              </h3>
-              <ul className="space-y-3 pl-2">
-                {data.interview_questions.behavioral_questions.map((question, i) => (
-                  <li key={`beh-${i}`} className="relative pl-4">
-                    <span className="absolute left-0 top-2 h-1.5 w-1.5 rounded-full bg-blue-500"></span>
-                    <p className="text-muted-foreground">{question}</p>
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            {/* System Design Questions */}
-            <div>
-              <h3 className="text-lg font-semibold mb-3 flex items-center gap-2">
-                <LayoutGrid className="h-5 w-5 text-green-500" />
-                System Design Questions
-              </h3>
-              <ul className="space-y-3 pl-2">
-                {data.interview_questions.system_design_questions.map((question, i) => (
-                  <li key={`sys-${i}`} className="relative pl-4">
-                    <span className="absolute left-0 top-2 h-1.5 w-1.5 rounded-full bg-green-500"></span>
-                    <p className="text-muted-foreground">{question}</p>
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            {/* Job-Specific Questions */}
-            <div>
-              <h3 className="text-lg font-semibold mb-3 flex items-center gap-2">
-                <Briefcase className="h-5 w-5 text-amber-500" />
-                Job-Specific Questions
-              </h3>
-              <ul className="space-y-3 pl-2">
-                {data.interview_questions.job_specific_questions.map((question, i) => (
-                  <li key={`job-${i}`} className="relative pl-4">
-                    <span className="absolute left-0 top-2 h-1.5 w-1.5 rounded-full bg-amber-500"></span>
-                    <p className="text-muted-foreground">{question}</p>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
-      {/* YouTube Resources */}
-      {/* <Card data-card-type="youtube">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Youtube className="h-5 w-5 text-red-600" />
-            Video Learning Resources
-          </CardTitle>
-          <CardDescription>
-            Curated YouTube videos to enhance your understanding of {data.jobTitle || 'the role'}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="grid gap-4 md:grid-cols-2">
-            {data.youtube_links.map((item, index) => {
-              // For backward compatibility, handle both string and object formats
-              const videoUrl = typeof item === 'string' ? item : item.url;
-              const videoTitle = typeof item === 'string' ? `Video Resource ${index + 1}` : item.title;
-              
-              // Extract video ID from YouTube URL
-              const videoId = videoUrl.match(/(?:youtube\.com\/(?:[^\/]+\/.+\/|(?:v|e(?:mbed)?)\/|.*[?&]v=)|youtu\.be\/)([^"&?\/\s]{11})/i)?.[1] || '';
-              const thumbnailUrl = `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`;
-              
-              return (
-                <div key={index} className="group rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden hover:shadow-md transition-shadow">
-                  <a 
-                    href={videoUrl} 
-                    target="_blank" 
-                    rel="noopener noreferrer"
-                    className="block"
-                  >
-                    <div className="relative aspect-video bg-gray-100 dark:bg-gray-800">
-                      <img 
-                        src={thumbnailUrl} 
-                        alt={videoTitle} 
-                        className="w-full h-full object-cover"
-                        onError={(e) => {
-                          const target = e.target as HTMLImageElement;
-                          target.src = 'https://via.placeholder.com/480x360?text=No+Thumbnail';
-                        }}
-                      />
-                      <div className="absolute inset-0 flex items-center justify-center bg-black bg-opacity-20 group-hover:bg-opacity-30 transition-colors">
-                        <div className="w-12 h-12 bg-red-600 rounded-full flex items-center justify-center transform group-hover:scale-110 transition-transform">
-                          <svg className="w-6 h-6 text-white" viewBox="0 0 24 24" fill="currentColor">
-                            <path d="M8 5v14l11-7z" />
-                          </svg>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="p-4">
-                      <h3 className="font-medium text-gray-900 dark:text-gray-100 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors line-clamp-2 mb-1">
-                        {videoTitle}
-                      </h3>
-                      <p className="text-sm text-gray-500 dark:text-gray-400 mt-1 flex items-center">
-                        <Youtube className="h-4 w-4 mr-1 text-red-600" />
-                        YouTube
-                      </p>
-                    </div>
-                  </a>
-                </div>
-              );
-            })}
-          </div>
-          {data.youtube_links.length === 0 && (
-            <div className="text-center py-6 text-gray-500 dark:text-gray-400">
-              No video resources available for this topic.
-            </div>
-          )}
-        </CardContent>
-      </Card> */}
+        {activeTab === "interview" && data.interview_questions && (
+          <Card data-card-type="interview-questions" >
+            <CardHeader className="p-6">
+              <CardTitle className="flex items-center gap-2">
+                <MessageSquare className="h-5 w-5" aria-hidden="true" />
+                Interview Preparation
+              </CardTitle>
+              <CardDescription className="mt-1.5">
+                Practice these questions to prepare for your {data.jobTitle || 'next'} interview
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-6 p-6 pt-0 md:grid-cols-2">
+              {interviewSections.map((section) => (
+                <section key={section.key} aria-labelledby={`iq-${section.key}`} className="rounded-lg border border-border p-4">
+                  <h3 id={`iq-${section.key}`} className="mb-3 flex items-center gap-2 text-base font-semibold">
+                    {section.title}
+                  </h3>
+                  <ol className="list-decimal space-y-3 pl-5 leading-[1.6] marker:text-muted-foreground">
+                    {section.items.map((question, i) => (
+                      <li key={`${section.key}-${i}`}>{question}</li>
+                    ))}
+                  </ol>
+                </section>
+              ))}
+            </CardContent>
+          </Card>
+        )}
+      </div>
     </div>
   );
 }

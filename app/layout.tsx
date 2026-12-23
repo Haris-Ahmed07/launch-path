@@ -32,8 +32,8 @@ export default function RootLayout({
           enableSystem
           disableTransitionOnChange
         >
-          <div className="flex flex-col min-h-screen">
-            <main className="flex-grow">
+          <div className="flex min-h-dvh flex-col">
+            <main className="flex flex-1 flex-col">
               {children}
             </main>
             <Footer />
