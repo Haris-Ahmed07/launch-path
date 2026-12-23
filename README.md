@@ -73,7 +73,7 @@ A comprehensive career assistant that helps job seekers create tailored applicat
 3. Set up environment variables:
    Create a `.env.local` file in the root directory and add your API keys:
    ```env
-   NEXT_PUBLIC_GOOGLE_AI_API_KEY=your_google_ai_api_key_here
+   GOOGLE_API_KEY=your_google_ai_api_key_here
    ```
 
 4. Run the development server:

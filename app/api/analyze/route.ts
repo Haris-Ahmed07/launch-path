@@ -2,42 +2,16 @@ import { NextRequest, NextResponse } from "next/server";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import pdfParse from "pdf-parse";
 
-// Function to test if an API key is valid
-async function isApiKeyValid(apiKey: string): Promise<boolean> {
-  try {
-    const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
-    // Try a simple request to validate the API key
-    await model.generateContent("Test");
-    return true;
-  } catch (error) {
-    return false;
-  }
-}
+// "latest" alias tracks Google's current Flash-Lite model, so a model retirement
+// does not break the app again. Override with GEMINI_MODEL if needed.
+const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-flash-lite-latest";
 
 export async function POST(req: NextRequest) {
   try {
-    // Get API key from headers or use environment variable
-    let apiKey = req.headers.get('x-api-key');
-    const envApiKey = process.env.GOOGLE_API_KEY;
-    
-    // If no API key in headers but we have an environment key, try that first
-    if (!apiKey && envApiKey) {
-      if (await isApiKeyValid(envApiKey)) {
-        apiKey = envApiKey;
-      }
-    }
-    
-    // If still no valid API key, check for one in the request body (for client-side fallback)
-    if (!apiKey) {
-      const body = await req.json();
-      if (body.apiKey) {
-        if (await isApiKeyValid(body.apiKey)) {
-          apiKey = body.apiKey;
-        }
-      }
-    }
-    
+    // A visitor's own key (x-api-key) wins; otherwise use the server key.
+    // The server key never leaves the server.
+    const apiKey = req.headers.get('x-api-key')?.trim() || process.env.GOOGLE_API_KEY;
+
     // If we still don't have a valid API key, return an error
     if (!apiKey) {
       return NextResponse.json(
@@ -158,7 +132,7 @@ jobTitle = body.jobTitle;
 
     // Initialize Gemini AI with the provided API key
     const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
+    const model = genAI.getGenerativeModel({ model: GEMINI_MODEL });
 
     // Create detailed prompt
     const prompt = `
@@ -328,13 +302,15 @@ Example structure:
       }
       
       // Handle invalid API key
-      if (aiError.message?.includes("API_KEY") || aiError.message?.includes("API key")) {
+      if (aiError.status === 401 || aiError.status === 403 ||
+          aiError.message?.includes("API_KEY") || aiError.message?.includes("API key")) {
         return NextResponse.json(
-          { 
-            error: "Invalid API key configuration",
-            type: "INVALID_API_KEY"
+          {
+            error: "The Gemini API key is invalid or not allowed. Please add your own key.",
+            type: "INVALID_API_KEY",
+            requiresApiKey: true
           },
-          { status: 500 }
+          { status: 401 }
         );
       }
       

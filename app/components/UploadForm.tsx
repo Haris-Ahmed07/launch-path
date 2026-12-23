@@ -7,7 +7,6 @@ import axios from "axios";
 import { useState, useRef, useCallback, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import ApiKeyModal from "./ApiKeyModal";
-import { GoogleGenerativeAI } from "@google/generative-ai";
 import { getApiKey, clearApiKey, saveApiKey } from "../../lib/apiKeyManager";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -151,126 +150,30 @@ export default function UploadForm({ onSuccess }: UploadFormProps) {
     }
   }, []);
 
-  const testApiKey = async (key: string): Promise<boolean> => {
-    if (!key) return false;
-    
-    try {
-      console.log('Testing API key...');
-      const genAI = new GoogleGenerativeAI(key);
-      const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
-      
-      // Try a simple content generation to test the key
-      const result = await model.generateContent("Test");
-      console.log('API key test successful');
-      return true;
-    } catch (error: any) {
-      console.error('API Key test failed:', {
-        message: error.message,
-        status: error.response?.status,
-        data: error.response?.data
-      });
-      return false;
-    }
-  };
-
-  const handleSubmitWithApiKey = async (data: FormData, apiKey: string) => {
+  // The server uses its own key; a visitor's saved key is sent only when present.
+  const submitToApi = async (data: FormData) => {
     const formData = new FormData();
-    const resumeFile = data.resume[0];
-    
-    // If using environment key, send as multipart form data
-    if (process.env.GOOGLE_API_KEY === apiKey) {
-      formData.append('resume', resumeFile);
-      formData.append('jobTitle', data.jobTitle);
-      formData.append('jobDescription', data.jobDescription);
-      if (data.additionalInformation) {
-        formData.append('additionalInformation', data.additionalInformation);
-      }
-      
-      return axios.post('/api/analyze', formData, {
-        headers: { 
-          'Content-Type': 'multipart/form-data',
-          'x-api-key': apiKey
-        }
-      });
+    formData.append('resume', data.resume[0]);
+    formData.append('jobTitle', data.jobTitle);
+    formData.append('jobDescription', data.jobDescription);
+    if (data.additionalInformation) {
+      formData.append('additionalInformation', data.additionalInformation);
     }
-    
-    // If using user's key, read the file and send as base64 in JSON
-    const fileBuffer = await resumeFile.arrayBuffer();
-    const base64File = Buffer.from(fileBuffer).toString('base64');
-    const fileData = {
-      name: resumeFile.name,
-      type: resumeFile.type,
-      data: `data:${resumeFile.type};base64,${base64File}`
-    };
-    
-    return axios.post('/api/analyze', {
-      resume: fileData,
-      jobTitle: data.jobTitle,
-      jobDescription: data.jobDescription,
-      additionalInformation: data.additionalInformation,
-      apiKey
-    }, {
-      headers: { 'Content-Type': 'application/json' }
-    });
-  };
 
-  const findValidApiKey = async (): Promise<string | null> => {
-    console.log('findValidApiKey: Starting key validation...');
-    
-    // 1. First try environment API key if it exists
-    const envApiKey = process.env.NEXT_PUBLIC_GOOGLE_API_KEY || process.env.GOOGLE_API_KEY;
-    console.log('findValidApiKey: Environment API key exists:', !!envApiKey);
-    
-    if (envApiKey) {
-      console.log('findValidApiKey: Testing environment API key...');
-      const isEnvKeyValid = await testApiKey(envApiKey);
-      console.log('findValidApiKey: Environment API key is valid:', isEnvKeyValid);
-      if (isEnvKeyValid) {
-        console.log('findValidApiKey: Using environment API key');
-        return envApiKey;
-      }
-    } else {
-      console.log('findValidApiKey: No environment API key found');
-    }
-    
-    // 2. If env key is not valid, try localStorage key
-    console.log('findValidApiKey: Trying to get API key from storage...');
-    const savedApiKey = getApiKey();
-    console.log('findValidApiKey: Saved API key exists in storage:', !!savedApiKey);
-    
-    if (savedApiKey) {
-      console.log('findValidApiKey: Testing saved API key...');
-      const isSavedKeyValid = await testApiKey(savedApiKey);
-      console.log('findValidApiKey: Saved API key is valid:', isSavedKeyValid);
-      if (isSavedKeyValid) {
-        console.log('findValidApiKey: Using saved API key');
-        return savedApiKey;
-      }
-    }
-    
-    // 3. If we got here, no valid keys were found
-    console.log('findValidApiKey: No valid API keys found');
-    return null;
+    const userApiKey = getApiKey();
+    return axios.post('/api/analyze', formData, {
+      headers: userApiKey ? { 'x-api-key': userApiKey } : undefined,
+    });
   };
 
   const onSubmit = async (data: FormData) => {
     setLoading(true);
     setIsUploading(true);
     setError(null);
-    
+
     try {
-      // Try to find a valid API key
-      const apiKey = await findValidApiKey();
-      
-      // If no valid API key, show the modal and stop
-      if (!apiKey) {
-        setShowApiKeyModal(true);
-        return;
-      }
-      
-      // If we get here, we have a valid API key
-      const response = await handleSubmitWithApiKey(data, apiKey);
-      
+      const response = await submitToApi(data);
+
       onSuccess(response.data);
       reset();
     } catch (err: any) {
@@ -278,7 +181,7 @@ export default function UploadForm({ onSuccess }: UploadFormProps) {
       
       // Check for API key related errors
       const errorMessage = err.response?.data?.error?.message || err.message || 'An unknown error occurred';
-      const isApiKeyError = err.response?.status === 403 || 
+      const isApiKeyError = err.response?.status === 401 || err.response?.status === 403 || 
                          errorMessage.toLowerCase().includes('api key') ||
                          errorMessage.toLowerCase().includes('quota') ||
                          errorMessage.toLowerCase().includes('permission');
