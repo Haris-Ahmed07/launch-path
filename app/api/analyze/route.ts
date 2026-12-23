@@ -8,8 +8,29 @@ const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-flash-lite-latest";
 // Used once when the main model answers 503 (Google "high demand" spikes).
 const GEMINI_FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL || "gemini-3.5-flash-lite";
 
+const OVERLOAD_RETRY_DELAY_MS = 1500;
+
 const isOverloadedError = (error: unknown): boolean =>
   error instanceof Error && /\b503\b|high demand|overloaded/i.test(error.message);
+
+type GeminiModel = ReturnType<GoogleGenerativeAI["getGenerativeModel"]>;
+
+// Google returns 503 during demand spikes. Try each model in turn, waiting
+// briefly between attempts; any other error is thrown at once.
+async function generateWithRetry(models: GeminiModel[], prompt: string) {
+  let lastError: unknown;
+  for (let index = 0; index < models.length; index++) {
+    const candidate = models[index];
+    if (index > 0) await new Promise((resolve) => setTimeout(resolve, OVERLOAD_RETRY_DELAY_MS));
+    try {
+      return await candidate.generateContent(prompt);
+    } catch (error) {
+      if (!isOverloadedError(error)) throw error;
+      lastError = error;
+    }
+  }
+  throw lastError;
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -140,130 +161,88 @@ jobTitle = body.jobTitle;
 
     // Initialize Gemini AI with the provided API key
     const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({ model: GEMINI_MODEL });
+    // JSON mode makes Gemini return parseable JSON with every requested key.
+    const generationConfig = { responseMimeType: "application/json" };
+    const model = genAI.getGenerativeModel({ model: GEMINI_MODEL, generationConfig });
 
     // Create detailed prompt
+    const additionalBlock = additionalInformation
+      ? `Additional information from the candidate:\n${additionalInformation.slice(0, 1000)}\n`
+      : "";
+
     const prompt = `
-You are an expert career counselor and AI assistant. Based on the provided resume and job description, generate a professional cover letter.
+You help one job seeker apply for one specific job. Read their resume and the job post, then write the material below.
 
-**IMPORTANT: You must respond with ONLY a valid JSON object in the exact format specified below. Do not include any other text, explanations, or markdown formatting.**
+Return ONLY one valid JSON object in the exact shape shown at the end, with ALL six top-level keys filled: cover_letter, learning_roadmap, study_notes, youtube_links, resume_analysis, interview_questions. No markdown fences, no text before or after it.
 
-Resume Content:
+Resume:
 ${pdfText.slice(0, 8000)}
 
-Job Title: ${jobTitle}
+Job title: ${jobTitle}
 
-Job Description:
+Job description:
 ${jobDescription.slice(0, 3000)}
 
-${additionalInformation ? `Additional Information:
-${additionalInformation.slice(0, 1000)}` : ''}
+${additionalBlock}
+WRITING STYLE (applies to every field):
+- Write like an experienced human mentor talking to this person. Plain, direct, specific.
+- Base everything on THIS resume and THIS job. Name real skills, tools and projects from them.
+- No emoji. No hype or filler words such as "embark", "journey", "unlock", "leverage", "elevate", "delve", "dynamic", "passionate", "cutting-edge", "seamless", "comprehensive", "mastery", "dream job".
+- Short sentences. Do not invent facts, numbers, employers or projects that are not in the resume.
 
-${additionalInformation ? `Additional Information:
-${additionalInformation.slice(0, 1000)}` : ''}
+cover_letter:
+- 200 to 300 words, 3 or 4 short paragraphs, first person.
+- Open with the role and one concrete reason the candidate fits. Do not open with "I am writing to express my interest".
+- Mention only skills and projects that are in the resume AND relevant to the job. If the resume shows a project URL, put it in parentheses after the project name.
+- Do not mention skills the resume lacks, or where the job was advertised. No placeholders or brackets.
+- End with a short thank-you line, then "Sincerely," and the candidate's full name exactly as written in the resume, each on its own line. Add the email, phone and links on separate lines only if they appear in the resume.
 
-Generate a JSON response with the following structure:
+learning_roadmap (a markdown string):
+- A practical plan to close the gaps between this resume and this job. Length depends on the gaps: 4 to 12 weeks.
+- Use "## Week 1-2: <goal>" style headings, 3 to 6 phases in total.
+- Under each phase: 2 to 4 bullets of what to learn (each tied to a gap or a skill the job asks for), then one line "**Build:** <a small, concrete project that proves the skill>".
+- Finish with "## How you will know you are ready" and 3 checkable bullets.
+- No tables, no emoji, no KPIs, no daily schedules, no generic topics that the job does not need.
+
+study_notes: 4 to 8 short markdown bullets with the key concepts to revise for this job, each one sentence.
+
+youtube_links: 4 to 6 items for the most important gaps. Each url is a YouTube search: https://www.youtube.com/results?search_query=<url-encoded topic>. The title is the plain topic.
+
+resume_analysis:
+- score: a number from 0 to 100 for how well the resume matches the job. Be honest and calibrated.
+- missing_skills: skills the job asks for that the resume does not show (short names).
+- areas_for_improvement: 3 to 6 specific edits to the resume, for example "Add numbers to the X project: users, speed, size".
+- feedback: 3 to 5 sentences. What already matches, what is missing, what to fix first.
+
+interview_questions: 3 to 5 questions in each list. Make them specific to this job and to the candidate's own projects (for example "In <project from the resume>, why did you choose <tool>?"). system_design_questions must match the seniority of the role.
+
+JSON shape:
 {
-  "cover_letter": "A professional cover letter that focuses ONLY on skills and experiences that directly match the job requirements. Do not mention any skills that are not in the resume. Do not mention where the job was advertised. Do not include any placeholders or brackets. Format the closing with line breaks between each element.",
-  "learning_roadmap": "# 🚀 6-Month Comprehensive Learning Roadmap\n\n## 📅 Month 1-2: Foundation Building\n\n### Frontend Architecture (Weeks 1-4)\n- **Component Architecture**\n  - Atomic Design Principles\n  - Compound Components Pattern\n  - Render Props Pattern\n  - Higher-Order Components (HOCs)\n  - Custom Hooks Best Practices\n\n- **State Management**\n  - React Context API Deep Dive\n  - Redux Toolkit Implementation\n  - State Normalization\n  - Optimistic UI Updates\n  - Server State Management (React Query/SWR)\n\n- **Performance Optimization**\n  - Code Splitting & Lazy Loading\n  - Memoization (useMemo, useCallback)\n  - Virtualization for Large Lists\n  - Bundle Analysis\n  - Web Vitals Optimization\n\n### Backend Integration (Weeks 5-8)\n- **RESTful API Design**\n  - Resource Naming Conventions\n  - HTTP Methods & Status Codes\n  - HATEOAS Implementation\n  - API Versioning Strategies\n  - Rate Limiting & Throttling\n\n- **Authentication & Authorization**\n  - JWT Implementation\n  - OAuth 2.0 & OpenID Connect\n  - Session Management\n  - Role-Based Access Control\n  - Multi-factor Authentication\n\n- **Database Design**\n  - SQL vs NoSQL Comparison\n  - Schema Design Patterns\n  - Indexing Strategies\n  - Query Optimization\n  - Transactions & ACID Properties\n\n## 📅 Month 3-4: Advanced Concepts\n\n### Advanced Frontend (Weeks 9-12)\n- **TypeScript Mastery**\n  - Advanced Types\n  - Generics\n  - Type Guards\n  - Declaration Merging\n  - Utility Types\n\n- **State Management Deep Dive**\n  - Redux Middleware\n  - Redux Toolkit Query\n  - State Machines (XState)\n  - Jotai/Recoil for Atomic State\n  - Zustand for Simpler State\n\n### Backend Development (Weeks 13-16)\n- **API Development**\n  - GraphQL Schema Design\n  - Apollo Server Implementation\n  - Data Loader Pattern\n  - Caching Strategies\n  - Subscriptions with WebSockets\n\n- **Serverless Architecture**\n  - AWS Lambda Functions\n  - Vercel/Netlify Functions\n  - Edge Functions\n  - Cold Start Optimization\n  - Cost Optimization\n\n## 📅 Month 5-6: Specialization & Projects\n\n### Focus Areas (Weeks 17-20)\n| Area | Technologies | Learning Resources | Key Concepts |\n|------|--------------|---------------------|--------------|\n| **Cloud** | AWS, Vercel | AWS Certified Cloud Practitioner, AWS Solutions Architect | IAM, VPC, S3, Lambda, API Gateway, CloudFront |\n| **DevOps** | Docker, GitHub Actions, Kubernetes | Docker Deep Dive, Kubernetes in Action | CI/CD Pipelines, Infrastructure as Code, Container Orchestration |\n| **Testing** | Cypress, Jest, React Testing Library | Testing JavaScript, Test-Driven Development | Unit Testing, Integration Testing, E2E Testing, Visual Regression Testing |\n\n### 🏗️ Capstone Project (Weeks 21-24)\n- **Project Scope**\n  - Full-stack application with microservices architecture\n  - Real-time collaboration features\n  - Comprehensive analytics dashboard\n  - Mobile-responsive design\n  - Comprehensive test suite\n\n- **Tech Stack**\n  - **Frontend**: Next.js 13+ with App Router\n  - **Backend**: Node.js with NestJS/Express\n  - **Database**: PostgreSQL with Prisma ORM\n  - **Infrastructure**: Docker, Kubernetes, AWS ECS/EKS\n  - **Monitoring**: Prometheus, Grafana, Sentry\n\n- **Key Features**\n  - 🔐 JWT Authentication with Refresh Tokens\n  - 📱 PWA Support for Offline Capabilities\n  - 🔄 Real-time Updates with WebSockets\n  - 📊 Advanced Analytics with Custom Dashboards\n  - 🧪 90%+ Test Coverage\n  - 🚀 CI/CD Pipeline with GitHub Actions\n  - 🔍 Full-text Search with Elasticsearch\n  - 📱 Responsive Design with Tailwind CSS\n\n## 📊 Success Metrics & KPIs\n\n### Technical Metrics\n- **Performance**: <100ms API response time, <2s page load time\n- **Reliability**: 99.9% uptime, <1% error rate\n- **Quality**: <0.5% bug rate, 90%+ test coverage\n- **Security**: Zero critical vulnerabilities, Regular security audits\n\n### Learning Outcomes\n- Mastery of modern web development tools and practices\n- Ability to architect scalable applications\n- Proficiency in performance optimization\n- Experience with DevOps and CI/CD\n- Strong understanding of security best practices\n\n### Portfolio Deliverables\n1. 3-5 production-grade projects\n2. Technical blog posts (2-3 per month)\n3. Open-source contributions (5+ PRs)\n4. Public speaking/tech talks (2-3 events)\n5. Comprehensive documentation for all projects\n\n## 📚 Weekly Learning Schedule\n\n### Monday-Thursday (2-3 hours/day)\n- 30 mins: Reading documentation/technical articles\n- 60 mins: Hands-on coding\n- 30 mins: Code review/refactoring\n- 30 mins: Testing and debugging\n\n### Friday (4 hours)\n- Project work and implementation\n- Writing technical documentation\n- Recording progress and challenges\n\n### Weekend (4-6 hours total)\n- Building portfolio projects\n- Contributing to open source\n- Writing technical blog posts\n- Networking and community engagement\n\n## 🔄 Continuous Improvement\n- Weekly code reviews\n- Monthly technical retrospectives\n- Quarterly skill assessments\n- Bi-annual portfolio updates\n- Annual certification goals",
-  "study_notes": "Comprehensive study notes covering key technologies and skills from the job description.",
-  "youtube_links": [
-    {
-      "title": "Frontend Architecture Tutorials",
-      "url": "https://www.youtube.com/results?search_query=React%20Component%20Architecture%20Tutorial"
-    },
-    {
-      "title": "State Management Deep Dive",
-      "url": "https://www.youtube.com/results?search_query=Redux%20Toolkit%20State%20Management"
-    },
-    {
-      "title": "RESTful API Design",
-      "url": "https://www.youtube.com/results?search_query=REST%20API%20Design%20Patterns"
-    },
-    {
-      "title": "Authentication & Security",
-      "url": "https://www.youtube.com/results?search_query=JWT%20Authentication%20Tutorial"
-    },
-    {
-      "title": "Database Design",
-      "url": "https://www.youtube.com/results?search_query=Database%20Design%20Patterns"
-    },
-    {
-      "title": "TypeScript Mastery",
-      "url": "https://www.youtube.com/results?search_query=Advanced%20TypeScript%20Tutorial"
-    },
-    {
-      "title": "GraphQL API Development",
-      "url": "https://www.youtube.com/results?search_query=GraphQL%20API%20Tutorial"
-    },
-    {
-      "title": "DevOps & CI/CD",
-      "url": "https://www.youtube.com/results?search_query=Docker%20Kubernetes%20CI%20CD"
-    }
-  ],
+  "cover_letter": "string",
+  "learning_roadmap": "markdown string",
+  "study_notes": "markdown string",
+  "youtube_links": [{ "title": "string", "url": "string" }],
   "resume_analysis": {
-    "missing_skills": ["List of skills from the job description that are missing from the resume"],
-    "areas_for_improvement": ["Specific areas where the resume could be improved"],
-    "score": "Calculate a score from 0-100 based on how well the resume matches the job description",
-    "feedback": "Detailed feedback on how well the resume matches the job description and specific recommendations for improvement."
+    "missing_skills": ["string"],
+    "areas_for_improvement": ["string"],
+    "score": 0,
+    "feedback": "string"
   },
   "interview_questions": {
-    "technical_questions": [
-      "What are the key differences between REST and GraphQL, and when would you choose one over the other?",
-      "Explain the Virtual DOM in React and how it improves performance.",
-      "How would you optimize a slow-loading web application?"
-    ],
-    "behavioral_questions": [
-      "Tell me about a time you had to learn a new technology quickly.",
-      "Describe a challenging bug you faced and how you solved it.",
-      "How do you handle disagreements with team members about technical decisions?"
-    ],
-    "system_design_questions": [
-      "How would you design a URL shortening service like bit.ly?",
-      "Design a real-time chat application like WhatsApp.",
-      "How would you scale a web application to handle millions of users?"
-    ],
-    "job_specific_questions": [
-      "How would you implement a feature that allows users to drag and drop components in a dashboard?",
-      "What are the key considerations when building a full-stack application?",
-      "How would you handle working with legacy code?"
-    ]
+    "technical_questions": ["string"],
+    "behavioral_questions": ["string"],
+    "system_design_questions": ["string"],
+    "job_specific_questions": ["string"]
   }
-}
-
-Resume Analysis Requirements:
-1. Analyze the resume against the job description and identify missing skills that are required for the position
-2. Identify areas where the resume could be improved (e.g., formatting, missing information, weak action verbs)
-3. Provide a score out of 100 based on how well the resume matches the job description
-4. Give specific, actionable feedback for improvement
-
-Cover Letter Requirements:
-1. Do not mention where the job was advertised
-2. Only include skills that are both in the resume and relevant to the job
-3. If a required skill is missing from the resume, do not mention it at all
-4. For projects, include the project URL in parentheses immediately after the project name, like this: "Project Name (https://project-url.com)"
-5. Do not include project links at the end of the cover letter
-6. Only include portfolio, GitHub, and LinkedIn in the contact information section
-
-Closing format (exactly as shown):
-   Thank you for your time and consideration.\n\n   Sincerely,\n   Haris Ahmed\n   haris.14787@gmail.com\n   +92 340 3568231\n   [Include LinkedIn URL if available]\n   [Include GitHub URL if available]\n   [Include Portfolio URL if available]
-
-Example structure:
-[Professional greeting]
-[Direct expression of interest in position]
-[Relevant experience and projects - only those matching job requirements]
-[Skills that match the job description - only those in resume]
-[Closing with proper line breaks]`;
+}`;
 
     // Generate content with Gemini
     let result;
     try {
-      try {
-        result = await model.generateContent(prompt);
-      } catch (error) {
-        if (!isOverloadedError(error)) throw error;
-        result = await genAI.getGenerativeModel({ model: GEMINI_FALLBACK_MODEL }).generateContent(prompt);
-      }
+      result = await generateWithRetry(
+        [model, genAI.getGenerativeModel({ model: GEMINI_FALLBACK_MODEL, generationConfig }), model],
+        prompt
+      );
       const responseText = result.response.text();
       
       // Extract JSON from response
@@ -327,6 +306,16 @@ Example structure:
         );
       }
       
+      if (isOverloadedError(aiError)) {
+        return NextResponse.json(
+          {
+            error: "Google's AI service is busy right now. Please try again in a minute.",
+            type: "AI_SERVICE_BUSY"
+          },
+          { status: 503, headers: { 'Retry-After': '60' } }
+        );
+      }
+
       // Handle other AI service errors
       return NextResponse.json(
         { 

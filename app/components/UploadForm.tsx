@@ -284,7 +284,10 @@ export default function UploadForm({ onSuccess }: UploadFormProps) {
       console.error('Error uploading resume:', err);
       
       // Check for API key related errors
-      const errorMessage = err.response?.data?.error?.message || err.message || 'An unknown error occurred';
+      // The API returns { error: "message" }; older responses nested it as error.message.
+      const apiError = err.response?.data?.error;
+      const errorMessage =
+        (typeof apiError === 'string' ? apiError : apiError?.message) || err.message || 'An unknown error occurred';
       const isApiKeyError = err.response?.status === 401 || err.response?.status === 403 || 
                          errorMessage.toLowerCase().includes('api key') ||
                          errorMessage.toLowerCase().includes('quota') ||
